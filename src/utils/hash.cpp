@@ -97,10 +97,12 @@ uint64_t LoadBE64(const uint8_t* p) {
     return (uint64_t(LoadBE32(p)) << 32) | LoadBE32(p + 4);
 }
 void StoreBE32(std::string* out, uint32_t v) {
-    for (int shift = 24; shift >= 0; shift -= 8) *out += static_cast<char>((v >> shift) & 0xFF);
+    const char bytes[4] = {static_cast<char>(v >> 24), static_cast<char>(v >> 16), static_cast<char>(v >> 8), static_cast<char>(v)};
+    out->append(bytes, sizeof(bytes));
 }
 void StoreLE32(std::string* out, uint32_t v) {
-    for (int shift = 0; shift < 32; shift += 8) *out += static_cast<char>((v >> shift) & 0xFF);
+    const char bytes[4] = {static_cast<char>(v), static_cast<char>(v >> 8), static_cast<char>(v >> 16), static_cast<char>(v >> 24)};
+    out->append(bytes, sizeof(bytes));
 }
 void StoreBE64(std::string* out, uint64_t v) {
     StoreBE32(out, static_cast<uint32_t>(v >> 32));
@@ -114,16 +116,26 @@ class BlockHash : public Digest {
 public:
     void Update(const uint8_t* data, size_t length) override {
         total_ += length;
-        while (length > 0) {
+        if (buffered_ > 0) {
             size_t n = std::min(length, kBlockSize - buffered_);
-            memcpy(buffer_ + buffered_, data, n);
+            if (n > 0) memcpy(buffer_ + buffered_, data, n);
             buffered_ += n;
             data += n;
             length -= n;
-            if (buffered_ == kBlockSize) {
-                Compress(buffer_);
-                buffered_ = 0;
-            }
+            if (buffered_ < kBlockSize) return;
+            CompressBlocks(buffer_, 1);
+            buffered_ = 0;
+        }
+        // Whole blocks straight from the input, in one call
+        size_t blocks = length / kBlockSize;
+        if (blocks > 0) {
+            CompressBlocks(data, blocks);
+            data += blocks * kBlockSize;
+            length -= blocks * kBlockSize;
+        }
+        if (length > 0) {
+            memcpy(buffer_, data, length);
+            buffered_ = length;
         }
     }
 
@@ -148,6 +160,9 @@ public:
 
 protected:
     virtual void Compress(const uint8_t* block) = 0;
+    virtual void CompressBlocks(const uint8_t* blocks, size_t count) {
+        for (size_t i = 0; i < count; i++) Compress(blocks + i * kBlockSize);
+    }
     virtual std::string Output() const = 0;
 
 private:
@@ -159,6 +174,7 @@ private:
 class Md5 : public BlockHash<64, 8, false> {
 public:
     std::unique_ptr<Digest> Clone() const override { return std::make_unique<Md5>(*this); }
+    void Assign(const Digest& other) override { *this = static_cast<const Md5&>(other); }
     size_t DigestSize() const override { return 16; }
 
 protected:
@@ -190,6 +206,7 @@ protected:
 
     std::string Output() const override {
         std::string out;
+        out.reserve(DigestSize());
         for (uint32_t word : h_) StoreLE32(&out, word);
         return out;
     }
@@ -201,6 +218,7 @@ private:
 class Sha1 : public BlockHash<64, 8, true> {
 public:
     std::unique_ptr<Digest> Clone() const override { return std::make_unique<Sha1>(*this); }
+    void Assign(const Digest& other) override { *this = static_cast<const Sha1&>(other); }
     size_t DigestSize() const override { return 20; }
 
 protected:
@@ -227,6 +245,7 @@ protected:
 
     std::string Output() const override {
         std::string out;
+        out.reserve(DigestSize());
         for (uint32_t word : h_) StoreBE32(&out, word);
         return out;
     }
@@ -245,26 +264,38 @@ private:
 #define FROGJS_TARGET_SHA2 __attribute__((target("+crypto")))
 #endif
 
-FROGJS_TARGET_SHA2 void Sha256CompressArm(uint32_t* state, const uint8_t* block) {
+FROGJS_TARGET_SHA2 void Sha256CompressArm(uint32_t* state, const uint8_t* block, size_t count) {
+    uint32x4_t k[16];
+    for (int i = 0; i < 16; i++) k[i] = vld1q_u32(&kSha256K[i * 4]);
     uint32x4_t abcd = vld1q_u32(state);
     uint32x4_t efgh = vld1q_u32(state + 4);
-    const uint32x4_t abcd_start = abcd;
-    const uint32x4_t efgh_start = efgh;
+    for (; count > 0; count--, block += 64) {
+        const uint32x4_t abcd_start = abcd;
+        const uint32x4_t efgh_start = efgh;
 
-    uint32x4_t m[4];
-    for (int i = 0; i < 4; i++) m[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + i * 16)));
+        uint32x4_t m[4];
+        for (int i = 0; i < 4; i++) m[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + i * 16)));
 
-    for (int r = 0; r < 16; r++) {
-        const uint32x4_t wk = vaddq_u32(m[r % 4], vld1q_u32(&kSha256K[r * 4]));
-        const uint32x4_t previous = abcd;
-        abcd = vsha256hq_u32(abcd, efgh, wk);
-        efgh = vsha256h2q_u32(efgh, previous, wk);
-        if (r < 12) {
-            m[r % 4] = vsha256su1q_u32(vsha256su0q_u32(m[r % 4], m[(r + 1) % 4]), m[(r + 2) % 4], m[(r + 3) % 4]);
+        // Unrolled, so the message words stay in registers
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#else
+#pragma GCC unroll 16
+#endif
+        for (int r = 0; r < 16; r++) {
+            const uint32x4_t wk = vaddq_u32(m[r % 4], k[r]);
+            const uint32x4_t previous = abcd;
+            abcd = vsha256hq_u32(abcd, efgh, wk);
+            efgh = vsha256h2q_u32(efgh, previous, wk);
+            if (r < 12) {
+                m[r % 4] = vsha256su1q_u32(vsha256su0q_u32(m[r % 4], m[(r + 1) % 4]), m[(r + 2) % 4], m[(r + 3) % 4]);
+            }
         }
+        abcd = vaddq_u32(abcd, abcd_start);
+        efgh = vaddq_u32(efgh, efgh_start);
     }
-    vst1q_u32(state, vaddq_u32(abcd, abcd_start));
-    vst1q_u32(state + 4, vaddq_u32(efgh, efgh_start));
+    vst1q_u32(state, abcd);
+    vst1q_u32(state + 4, efgh);
 }
 
 bool HasSha2Instructions() {
@@ -284,16 +315,21 @@ public:
         memcpy(h_, sha224 ? kSha224Init : kSha256Init, sizeof(h_));
     }
     std::unique_ptr<Digest> Clone() const override { return std::make_unique<Sha256>(*this); }
+    void Assign(const Digest& other) override { *this = static_cast<const Sha256&>(other); }
     size_t DigestSize() const override { return words_ * 4; }
 
 protected:
-    void Compress(const uint8_t* block) override {
+    void CompressBlocks(const uint8_t* blocks, size_t count) override {
 #if defined(__aarch64__)
         if (HasSha2Instructions()) {
-            Sha256CompressArm(h_, block);
+            Sha256CompressArm(h_, blocks, count);
             return;
         }
 #endif
+        BlockHash::CompressBlocks(blocks, count);
+    }
+
+    void Compress(const uint8_t* block) override {
         uint32_t w[64];
         for (int i = 0; i < 16; i++) w[i] = LoadBE32(block + i * 4);
         for (int i = 16; i < 64; i++) {
@@ -316,6 +352,7 @@ protected:
 
     std::string Output() const override {
         std::string out;
+        out.reserve(DigestSize());
         for (size_t i = 0; i < words_; i++) StoreBE32(&out, h_[i]);
         return out;
     }
@@ -332,6 +369,7 @@ public:
         memcpy(h_, sha384 ? kSha384Init : kSha512Init, sizeof(h_));
     }
     std::unique_ptr<Digest> Clone() const override { return std::make_unique<Sha512>(*this); }
+    void Assign(const Digest& other) override { *this = static_cast<const Sha512&>(other); }
     size_t DigestSize() const override { return words_ * 8; }
 
 protected:
@@ -358,6 +396,7 @@ protected:
 
     std::string Output() const override {
         std::string out;
+        out.reserve(DigestSize());
         for (size_t i = 0; i < words_; i++) StoreBE64(&out, h_[i]);
         return out;
     }
@@ -398,6 +437,11 @@ public:
     }
 
     std::unique_ptr<Digest> Clone() const override { return std::make_unique<Hmac>(*this); }
+    void Assign(const Digest& other) override {
+        const Hmac& hmac = static_cast<const Hmac&>(other);
+        inner_->Assign(*hmac.inner_);
+        outer_->Assign(*hmac.outer_);
+    }
     size_t BlockSize() const override { return inner_->BlockSize(); }
     size_t DigestSize() const override { return inner_->DigestSize(); }
 
@@ -456,7 +500,7 @@ std::string Pbkdf2(const std::string& name, const std::string& password, const s
         std::string u = mac->Final();
         std::string t = u;
         for (uint32_t i = 1; i < iterations; i++) {
-            mac = keyed->Clone();
+            mac->Assign(*keyed);  // the same state, without allocating
             mac->Update(u);
             u = mac->Final();
             for (size_t j = 0; j < t.size(); j++) t[j] = static_cast<char>(t[j] ^ u[j]);

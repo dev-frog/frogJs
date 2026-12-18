@@ -3,7 +3,8 @@
 #include "frogjs/errors.h"
 #include "frogjs/js_module.h"
 #include "frogjs/loop.h"
-#include <map>
+#include <cstdint>
+#include <vector>
 
 using namespace v8;
 
@@ -202,13 +203,54 @@ struct TimerData {
     uv_timer_t handle;
     Global<Value> timeout;  // the Timeout object
     Isolate* isolate;
-    int id;
+    uint64_t id;
     bool repeat;
 };
 
+// The active timers of a thread. A timer's id is its place in `slots` (plus 1:
+// ids start at 1) in the low bits, and how many timers used that place before it
+// in the high ones. So finding one is an index, and ids aren't used twice.
+constexpr int kSlotBits = 26;
+constexpr uint64_t kSlotMask = (uint64_t{1} << kSlotBits) - 1;
+
+struct TimerSlot {
+    TimerData* data = nullptr;
+    uint64_t uses = 0;
+};
+
+struct TimerTable {
+    std::vector<TimerSlot> slots;
+    std::vector<size_t> free;
+
+    void Add(TimerData* data) {
+        size_t slot;
+        if (free.empty()) {
+            slot = slots.size();
+            slots.emplace_back();
+        } else {
+            slot = free.back();
+            free.pop_back();
+        }
+        slots[slot].data = data;
+        data->id = (slots[slot].uses++ << kSlotBits) | (slot + 1);
+    }
+
+    TimerData* Find(uint64_t id) const {
+        size_t slot = static_cast<size_t>(id & kSlotMask) - 1;  // an id of 0 wraps around, past the end
+        if (slot >= slots.size()) return nullptr;
+        TimerData* data = slots[slot].data;
+        return data != nullptr && data->id == id ? data : nullptr;
+    }
+
+    void Remove(const TimerData* data) {
+        size_t slot = static_cast<size_t>(data->id & kSlotMask) - 1;
+        slots[slot].data = nullptr;
+        free.push_back(slot);
+    }
+};
+
 // Per thread: the active timers, and the immediates' handles
-thread_local int tls_next_timer_id = 1;
-thread_local std::map<int, TimerData*> tls_timers;
+thread_local TimerTable tls_timers;
 thread_local uv_check_t* tls_immediate_check = nullptr;
 thread_local uv_idle_t* tls_immediate_idle = nullptr;
 thread_local Global<Function> tls_immediate_runner;
@@ -216,7 +258,7 @@ thread_local Global<Function> tls_timer_runner;
 thread_local bool tls_cleanup_registered = false;
 
 void CloseTimer(TimerData* data) {
-    tls_timers.erase(data->id);
+    tls_timers.Remove(data);
     uv_timer_stop(&data->handle);
     data->timeout.Reset();
     uv_close(reinterpret_cast<uv_handle_t*>(&data->handle), [](uv_handle_t* handle) {
@@ -240,7 +282,9 @@ void CloseImmediateHandles() {
 }
 
 void CleanupTimers() {
-    while (!tls_timers.empty()) CloseTimer(tls_timers.begin()->second);
+    for (size_t i = 0; i < tls_timers.slots.size(); i++) {
+        if (tls_timers.slots[i].data != nullptr) CloseTimer(tls_timers.slots[i].data);
+    }
     CloseImmediateHandles();
     tls_cleanup_registered = false;
 }
@@ -259,9 +303,8 @@ void OnTimer(uv_timer_t* handle) {
 }
 
 TimerData* FindTimer(const FunctionCallbackInfo<Value>& args) {
-    int id = args[0]->Int32Value(args.GetIsolate()->GetCurrentContext()).FromMaybe(0);
-    auto it = tls_timers.find(id);
-    return it != tls_timers.end() ? it->second : nullptr;
+    double id = args[0]->NumberValue(args.GetIsolate()->GetCurrentContext()).FromMaybe(0);
+    return id >= 1 ? tls_timers.Find(static_cast<uint64_t>(id)) : nullptr;
 }
 
 // start(timeout, delay, repeat) -> id
@@ -274,13 +317,12 @@ void Start(const FunctionCallbackInfo<Value>& args) {
     TimerData* data = new TimerData;
     data->isolate = isolate;
     data->timeout.Reset(isolate, args[0]);
-    data->id = tls_next_timer_id++;
     data->repeat = repeat;
     data->handle.data = data;
     uv_timer_init(frogjs::Loop(), &data->handle);
     uv_timer_start(&data->handle, OnTimer, delay, repeat ? delay : 0);
-    tls_timers[data->id] = data;
-    args.GetReturnValue().Set(data->id);
+    tls_timers.Add(data);
+    args.GetReturnValue().Set(static_cast<double>(data->id));
 }
 
 void Clear(const FunctionCallbackInfo<Value>& args) {

@@ -24,8 +24,13 @@ Most modern npm packages now load and run unchanged: ES modules, the web globals
 - REPL: top-level `await`, and `.editor` mode.
 - TypeScript declarations for all of the above. `make check-types` now also fails when FrogJS has a built-in module, export or global that `types/` doesn't declare.
 
+### Performance
+
+- All 23 [benchmarks](docs/performance.md) are now within 2x of Node.js 24 (19 were in 1.0.0). Faster: hex and base64 (on arm64), `crypto.createHash()` of short messages, SHA-256, PBKDF2, stream piping, `Buffer.fill()` with a string or Buffer, and creating and clearing many timers.
+
 ### Fixed
 
+- Builds against V8 15.9 and 16.0, which removed APIs FrogJS used.
 - `util.isDeepStrictEqual` (and so `assert.deepStrictEqual`) treated Maps, Sets, Dates and RegExps with different contents as equal.
 - `Buffer` had no UTF-16LE encoding (`'utf16le'`, `'ucs2'`).
 - Error subclasses were printed as `Error:` instead of their own name.

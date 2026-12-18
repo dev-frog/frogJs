@@ -42,6 +42,16 @@ inline v8::Local<v8::Value> CallbackData(const Info& args) {
     }
 }
 
+// The buffer behind a view. V8 16 removed Buffer(); 13.x doesn't have GetBuffer().
+template <typename V = v8::ArrayBufferView>
+inline auto ViewBuffer(v8::Local<V> view) {
+    if constexpr (requires { view->GetBuffer(); }) {
+        return view->GetBuffer();
+    } else {
+        return view->Buffer();
+    }
+}
+
 // Copy a string's Latin-1 code units (each char must be <= 0xFF) into buffer,
 // which must hold str->Length() bytes. V8 15 renamed WriteOneByteV2 to
 // WriteOneByte; the old WriteOneByte signature in 13.x is deprecated.

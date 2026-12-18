@@ -19,6 +19,20 @@ run(async () => {
   throws('needs a function: null', () => setTimeout(null), { code: 'ERR_INVALID_ARG_TYPE' });
   throws('needs a function: object', () => setTimeout({}), { code: 'ERR_INVALID_ARG_TYPE' });
 
+  section('Numbers');
+  const oldNumber = await new Promise((resolve) => {
+    const t = setTimeout(() => resolve(number), 1);
+    const number = +t;
+  });
+  let ran = 0;
+  const numbers = Array.from({ length: 50 }, () => +setTimeout(() => ran++, 5));
+  check('not used twice', new Set([oldNumber, ...numbers]).size, 51);
+  clearTimeout(oldNumber);
+  clearTimeout(numbers[7]);
+  for (const other of [0, -1, NaN, 2 ** 40, undefined, null]) clearTimeout(other);
+  await sleep(30);
+  check('clears only its own timer', ran, 49);
+
   section('Order');
   const order = [];
   await new Promise((resolve) => {

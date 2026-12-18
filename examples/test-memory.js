@@ -23,16 +23,24 @@ async function settle() {
   return process.memoryUsage().rss;
 }
 
-// Warm up once (first use compiles code and grows pools), then measure the growth
-// of `rounds` more runs. A real leak grows with the rounds; noise doesn't.
+// The growth of three more runs, after one to warm up (first use compiles code
+// and grows pools). The allocator's pools can take many runs to reach their full
+// size (up to ten for readFile), so growth over the limit is measured again from
+// where it got to: pools stop growing, a real leak goes over every time.
 async function growth(name, limitMB, work) {
   await work();
-  const before = await settle();
-  await work();
-  await work();
-  await work();
-  const after = await settle();
-  const grown = (after - before) / MB;
+  let before = await settle();
+  let grown;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    await work();
+    await work();
+    await work();
+    const after = await settle();
+    grown = (after - before) / MB;
+    if (grown < limitMB || attempt === 5) break;
+    console.log(`       ${name}: ${grown.toFixed(1)} MB, measuring again`);
+    before = after;
+  }
   console.log(`       ${name}: ${grown.toFixed(1)} MB`);
   check(`${name} stays under ${limitMB} MB`, grown < limitMB, true);
 }

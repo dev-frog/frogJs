@@ -83,6 +83,12 @@ function encodeDigest(buffer, encoding) {
   }
 }
 
+function finalDigest(handle, encoding) {
+  // The common encodings don't need a Buffer in between
+  if (encoding === 'hex' || encoding === 'base64') return native.digestFinal(handle, encoding);
+  return encodeDigest(native.digestFinal(handle), encoding);
+}
+
 function update(self, data, encoding) {
   if (self[kFinalized]) throw finalizedError();
   if (typeof data !== 'string' && !(Buffer.isBuffer(data) || ArrayBuffer.isView(data))) {
@@ -93,7 +99,7 @@ function update(self, data, encoding) {
 }
 
 function encodingOrUtf8(encoding) {
-  if (typeof encoding !== 'string') return 'utf8';
+  if (typeof encoding !== 'string') return undefined;  // UTF-8
   try {
     Buffer.from('', encoding);
     return encoding;
@@ -102,11 +108,52 @@ function encodingOrUtf8(encoding) {
   }
 }
 
-class Hash extends stream.Transform {
+// Most hashes are never used as streams, and setting up a Transform costs more
+// than hashing a short message. So its state is made on first use, as in Node.js:
+// everything in stream reaches it through these two properties.
+function LazyTransform(options) {
+  this._options = options;
+}
+Object.setPrototypeOf(LazyTransform.prototype, stream.Transform.prototype);
+Object.setPrototypeOf(LazyTransform, stream.Transform);
+
+function setOwn(object, name, value) {
+  Object.defineProperty(object, name, { value, writable: true, enumerable: true, configurable: true });
+}
+
+for (const name of ['_readableState', '_writableState']) {
+  Object.defineProperty(LazyTransform.prototype, name, {
+    configurable: true,
+    get() {
+      // Own properties first: the constructors read them, which would come back here
+      setOwn(this, '_readableState', undefined);
+      setOwn(this, '_writableState', undefined);
+      stream.Transform.call(this, this._options);
+      return this[name];
+    },
+    set(value) {
+      setOwn(this, name, value);
+    },
+  });
+}
+
+// Algorithm names already normalized (only valid ones, so it stays small)
+const normalizedNames = new Map();
+
+function normalizeHash(algorithm) {
+  let name = normalizedNames.get(algorithm);
+  if (name === undefined) {
+    name = native.normalizeHash(algorithm);
+    if (name !== '') normalizedNames.set(algorithm, name);
+  }
+  return name;
+}
+
+class Hash extends LazyTransform {
   constructor(algorithm, options) {
     super(options);
     if (typeof algorithm !== 'string') throw invalidArgType('algorithm', 'of type string', algorithm);
-    const name = native.normalizeHash(algorithm);
+    const name = normalizeHash(algorithm);
     if (name === '') throw new Error('Digest method not supported');
     this[kAlgorithm] = name;
     this[kHandle] = native.createDigest(name);
@@ -120,7 +167,7 @@ class Hash extends stream.Transform {
   digest(encoding) {
     if (this[kFinalized]) throw finalizedError();
     this[kFinalized] = true;
-    return encodeDigest(native.digestFinal(this[kHandle]), encoding);
+    return finalDigest(this[kHandle], encoding);
   }
 
   copy(options) {
@@ -141,7 +188,7 @@ class Hash extends stream.Transform {
   }
 }
 
-class Hmac extends stream.Transform {
+class Hmac extends LazyTransform {
   constructor(algorithm, key, options) {
     super(options);
     if (typeof algorithm !== 'string') throw invalidArgType('hmac', 'of type string', algorithm);
@@ -149,7 +196,7 @@ class Hmac extends stream.Transform {
       throw invalidArgType('key',
         'of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey', key);
     }
-    const name = native.normalizeHash(algorithm);
+    const name = normalizeHash(algorithm);
     if (name === '') throw makeError(TypeError, 'ERR_CRYPTO_INVALID_DIGEST', `Invalid digest: ${algorithm}`);
     const encoding = options && typeof options.encoding === 'string' ? options.encoding : 'utf8';
     this[kHandle] = native.createDigest(name, typeof key === 'string' ? Buffer.from(key, encoding) : key);
@@ -162,9 +209,9 @@ class Hmac extends stream.Transform {
 
   // Calling digest() again returns an empty result, as in Node.js
   digest(encoding) {
-    const result = this[kFinalized] ? Buffer.alloc(0) : native.digestFinal(this[kHandle]);
+    if (this[kFinalized]) return encodeDigest(Buffer.alloc(0), encoding);
     this[kFinalized] = true;
-    return encodeDigest(result, encoding);
+    return finalDigest(this[kHandle], encoding);
   }
 
   _transform(chunk, encoding, callback) {
@@ -197,7 +244,7 @@ function checkPbkdf2(password, salt, iterations, keylen, digest) {
   if (typeof salt !== 'string' && !isBinary(salt)) throw invalidArgType('salt', expected, salt);
   validateInt32(iterations, 'iterations', 1);
   validateInt32(keylen, 'keylen', 0);
-  const name = native.normalizeHash(digest);
+  const name = normalizeHash(digest);
   if (name === '') throw makeError(TypeError, 'ERR_CRYPTO_INVALID_DIGEST', `Invalid digest: ${digest}`);
   return name;
 }
@@ -526,11 +573,21 @@ void DigestUpdate(const FunctionCallbackInfo<Value>& args) {
     }
 }
 
+// digestFinal(handle[, encoding]): a Buffer, or a string in that encoding
 void DigestFinal(const FunctionCallbackInfo<Value>& args) {
     Isolate* isolate = args.GetIsolate();
     frogjs::Digest* digest = UnwrapDigest(args[0]);
     if (digest == nullptr) return;
     std::string result = digest->Final();
+    if (args[1]->IsString()) {
+        frogjs::Encoding encoding;
+        Local<String> text;
+        if (frogjs::GetEncodingArg(isolate, args[1], frogjs::Encoding::kHex, &encoding) &&
+            frogjs::EncodeBytes(isolate, result.data(), result.size(), encoding).ToLocal(&text)) {
+            args.GetReturnValue().Set(text);
+        }
+        return;
+    }
     args.GetReturnValue().Set(NewBuffer(isolate, isolate->GetCurrentContext(), result.data(), result.size()));
 }
 
@@ -636,7 +693,7 @@ void RandomFill(const FunctionCallbackInfo<Value>& args) {
     Local<ArrayBufferView> view = args[0].As<ArrayBufferView>();
     size_t length = view->ByteLength();
     if (length == 0) return;
-    std::shared_ptr<BackingStore> store = view->Buffer()->GetBackingStore();
+    std::shared_ptr<BackingStore> store = frogjs::ViewBuffer(view)->GetBackingStore();
     char* data = static_cast<char*>(store->Data()) + view->ByteOffset();
     int status = uv_random(nullptr, nullptr, data, length, 0, nullptr);
     if (status < 0) {

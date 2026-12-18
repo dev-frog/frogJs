@@ -2,49 +2,59 @@
 
 `make bench` runs each benchmark in a fresh process, a few times, and keeps the best time. The ratio is FrogJS's time divided by Node.js's, so below 1 means FrogJS is faster.
 
-**Goal:** within 2x of Node.js for equivalent operations. **Result: 19 of 23 benchmarks meet it**, and 4 don't.
+**Goal:** within 2x of Node.js for equivalent operations. **Result: all 23 benchmarks meet it.** The slowest is at 1.5x.
 
-Measured 2026-11-09 on one Apple Silicon Mac: FrogJS 1.0.0 with V8 13.5.212.10 and libuv 1.52.1; Node.js v24.3.0. These are small benchmarks from one machine with no controlled load, so treat differences of a few tenths as noise. V8 versions differ too, which also matters for the JavaScript-heavy ones.
+Measured 2026-12-19 on one Apple Silicon Mac, best of 5 runs: FrogJS 1.1.0 with V8 15.8.62.9 and libuv 1.53.0; Node.js v24.3.0. These are small benchmarks from one machine with no controlled load, so treat differences of a few tenths as noise. V8 versions differ too, which also matters for the JavaScript-heavy ones.
 
 | Benchmark | FrogJS (ms) | Node.js (ms) | Ratio | What it does |
 |-----------|-------------|--------------|-------|--------------|
-| `startup` | 14.8 | 20.3 | 0.73 | Process start to exit of an empty script |
-| `js-loop` | 145.4 | 145.8 | 1.00 | Plain JavaScript, the same V8 work: the control |
-| `buffer-alloc` | 5.9 | 9.0 | 0.66 | `Buffer.alloc(64)` |
-| `buffer-from-string` | 20.2 | 14.9 | 1.36 | `Buffer.from(string)` |
-| `buffer-tostring` | 19.1 | 17.4 | 1.10 | `buf.toString()` |
-| `buffer-hex-base64` | 62.1 | 27.5 | **2.25** | Hex and base64, both ways, 1 KB |
-| `buffer-concat` | 42.7 | 45.8 | 0.93 | `Buffer.concat()` of 4 KB |
-| `buffer-read-write` | 9.6 | 15.3 | 0.63 | `readUInt32LE`, `writeUInt32LE` |
-| `events-emit` | 74.9 | 86.0 | 0.87 | `emit()` to two listeners |
-| `util-inspect` | 114.6 | 95.7 | 1.20 | `util.inspect()` of a nested object |
-| `path-ops` | 174.9 | 108.3 | 1.61 | `join`, `basename`, `resolve` |
-| `sha256-small` | 98.1 | 34.0 | **2.88** | New hash, 5 bytes, hex digest |
-| `sha256-large` | 45.4 | 22.7 | 2.00 | 64 MB through SHA-256 |
-| `pbkdf2` | 58.9 | 31.8 | 1.85 | PBKDF2-SHA256, 200,000 iterations |
-| `fs-sync` | 924.5 | 963.8 | 0.96 | Write, read, stat, sync |
-| `fs-async` | 576.6 | 937.3 | 0.62 | Write, read, `fs.promises` |
-| `fs-stream` | 84.4 | 75.8 | 1.11 | Read 256 MB through `createReadStream` |
-| `stream-pipe` | 49.5 | 17.6 | **2.82** | Readable to Transform to Writable, 200,000 chunks |
-| `timers` | 90.6 | 43.9 | **2.07** | 200,000 `setTimeout`s |
-| `tcp-throughput` | 144.1 | 152.4 | 0.95 | 1 GB over loopback |
-| `tcp-connections` | 102.6 | 127.7 | 0.80 | 3,000 connections |
-| `http-requests` | 174.7 | 98.0 | 1.78 | 3,000 requests, 10 at a time |
-| `http-body` | 150.3 | 93.3 | 1.61 | 100 POSTs of 1 MB |
+| `startup` | 19.6 | 19.8 | 0.99 | Process start to exit of an empty script |
+| `js-loop` | 155.7 | 153.0 | 1.02 | Plain JavaScript, the same V8 work: the control |
+| `buffer-alloc` | 6.4 | 9.3 | 0.69 | `Buffer.alloc(64)` |
+| `buffer-from-string` | 17.2 | 14.4 | 1.20 | `Buffer.from(string)` |
+| `buffer-tostring` | 17.5 | 16.8 | 1.05 | `buf.toString()` |
+| `buffer-hex-base64` | 15.9 | 26.9 | 0.59 | Hex and base64, both ways, 1 KB |
+| `buffer-concat` | 38.8 | 36.6 | 1.06 | `Buffer.concat()` of 4 KB |
+| `buffer-read-write` | 9.2 | 15.4 | 0.60 | `readUInt32LE`, `writeUInt32LE` |
+| `events-emit` | 56.2 | 86.2 | 0.65 | `emit()` to two listeners |
+| `util-inspect` | 95.3 | 92.7 | 1.03 | `util.inspect()` of a nested object |
+| `path-ops` | 149.8 | 102.0 | 1.47 | `join`, `basename`, `resolve` |
+| `sha256-small` | 35.3 | 31.1 | 1.14 | New hash, 5 bytes, hex digest |
+| `sha256-large` | 24.4 | 21.2 | 1.15 | 64 MB through SHA-256 |
+| `pbkdf2` | 29.4 | 28.2 | 1.04 | PBKDF2-SHA256, 200,000 iterations |
+| `fs-sync` | 1000.9 | 1043.8 | 0.96 | Write, read, stat, sync |
+| `fs-async` | 630.5 | 990.8 | 0.64 | Write, read, `fs.promises` |
+| `fs-stream` | 87.8 | 124.6 | 0.70 | Read 256 MB through `createReadStream` |
+| `stream-pipe` | 21.4 | 17.1 | 1.26 | Readable to Transform to Writable, 200,000 chunks |
+| `timers` | 62.7 | 42.3 | 1.48 | 200,000 `setTimeout`s |
+| `tcp-throughput` | 120.2 | 141.9 | 0.85 | 1 GB over loopback |
+| `tcp-connections` | 90.7 | 122.2 | 0.74 | 3,000 connections |
+| `http-requests` | 145.6 | 97.6 | 1.49 | 3,000 requests, 10 at a time |
+| `http-body` | 67.4 | 90.8 | 0.74 | 100 POSTs of 1 MB |
 
 The benchmarks are in `benchmark/bench.js`, and the same file runs under both runtimes.
 
-## Over the goal
-
-`stream-pipe` and `sha256-small` are clearly over, at about 2.9x, and `buffer-hex-base64` at about 2.2x. `timers` and `sha256-large` sit right at 2x and land on either side of it from one run to the next, so count them as borderline.
+## Closest to the goal
 
 | Benchmark | Why | What could help |
 |-----------|-----|-----------------|
-| `stream-pipe` | The stream classes are a JavaScript port that keeps more state per object than Node.js's bit-field version | Profile, and move the state to bit fields |
-| `sha256-small` | Each hash constructs a full `Transform` stream and a native object. Node.js creates its stream state lazily | Do the same. Large hashes aren't affected by this |
-| `buffer-hex-base64` | Node.js uses SIMD through simdutf; FrogJS has scalar lookup tables | SIMD |
+| `http-requests` | The HTTP parser and the message classes are JavaScript; Node.js's parser is native | Profile |
 | `timers` | One libuv timer per timeout. Node.js keeps one per distinct delay, with a list of timeouts on each | The same lists. Only a burst of many timers notices |
-| `sha256-large` | Hardware instructions are used on arm64, as in OpenSSL, but FrogJS has a virtual call per 64-byte block, and OpenSSL's loop takes several blocks per call | Pass whole runs of blocks to the compress function |
+| `path-ops` | Not investigated | Profile |
+
+## What was done for 1.1
+
+Measured before and after on the same machine, with V8 15.8. The ratios are to Node.js 24.3:
+
+| Change | Effect |
+|--------|--------|
+| NEON (arm64 SIMD) hex and base64, both ways. Other processors use the portable loops | `buffer-hex-base64` from 2.2x to 0.6x |
+| `Hash` and `Hmac` create their stream state on first use, as in Node.js, and write hex and base64 digests without a Buffer in between | `sha256-small` from 3.6x to 1.1x |
+| Stream ticks keep their arguments in the queue, and synchronous writes with the same callback share a tick, as in Node.js | `stream-pipe` from 2.8x to 1.3x |
+| Whole runs of blocks per call to the SHA-256 code, with its loop unrolled | Part of `sha256-large` and `pbkdf2` |
+| `Buffer.fill` with a string copies the pattern in doubling steps instead of byte by byte | The rest of `sha256-large`, from 2.1x to 1.2x: filling its input took about 40% of the time |
+| PBKDF2 reuses its HMAC state instead of allocating one per iteration | `pbkdf2` from 2.1x to 1.0x |
+| Timers are found by index instead of in a sorted map | `timers` from 2.2x to 1.5x |
 
 ## What was done for 1.0
 
