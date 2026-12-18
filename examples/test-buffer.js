@@ -224,6 +224,61 @@ run(() => {
   check('write coerces to a number', Buffer.alloc(1).writeUInt8('1', 0), 1);
   throws('bigint write of a number', () => Buffer.alloc(8).writeBigInt64LE(1, 0), { name: 'TypeError' });
 
+  section('Long hex and base64 (done in blocks)');
+  const all = Buffer.from(Array.from({ length: 1000 }, (_, i) => (i * 7 + (i >> 3)) & 255));
+  const digits = '0123456789abcdef';
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const slowHex = (b) => Array.from(b, (v) => digits[v >> 4] + digits[v & 15]).join('');
+  const slowBase64 = (b) => {
+    const bits = Array.from(b, (v) => v.toString(2).padStart(8, '0')).join('');
+    const out = (bits.match(/.{1,6}/g) || []).map((six) => alphabet[parseInt(six.padEnd(6, '0'), 2)]).join('');
+    return out.padEnd(Math.ceil(out.length / 4) * 4, '=');
+  };
+  const wrong = [];
+  for (const n of [0, 1, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 95, 96, 97, 191, 192, 193, 1000]) {
+    const b = all.subarray(0, n);
+    const hex = slowHex(b);
+    const base64 = slowBase64(b);
+    const url = base64.replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+    if (b.toString('hex') !== hex || !Buffer.from(hex, 'hex').equals(b) || !Buffer.from(hex.toUpperCase(), 'hex').equals(b)) wrong.push(`hex ${n}`);
+    if (b.toString('base64') !== base64 || !Buffer.from(base64, 'base64').equals(b)) wrong.push(`base64 ${n}`);
+    if (b.toString('base64url') !== url || !Buffer.from(url, 'base64').equals(b)) wrong.push(`base64url ${n}`);
+    const lines = base64.replace(/.{76}/g, '$&\r\n');
+    if (!Buffer.from(lines, 'base64').equals(b)) wrong.push(`base64 in lines ${n}`);
+  }
+  check('every length around a block', wrong, []);
+  // Node.js reads only the low byte of characters above U+00FF
+  const wide = process.versions.frogjs ? ['\u0130', '\u0141'] : [];
+  const stops = [];
+  for (let i = 0; i < 140; i++) {
+    for (const bad of ['g', '/', ':', '@', 'G', '`', '\xe1', ...wide]) {
+      const text = 'ab'.repeat(70).slice(0, i) + bad + 'ab'.repeat(70).slice(i + 1);
+      if (Buffer.from(text, 'hex').length !== i >> 1) stops.push([i, bad]);
+    }
+  }
+  check('hex stops at a bad digit anywhere', stops, []);
+  const skips = [];
+  const clean = all.toString('base64');
+  for (let i = 0; i < 200; i++) {
+    for (const bad of ['\n', '*', '\x80', '\xc1', ...wide]) {
+      if (!Buffer.from(clean.slice(0, i) + bad + clean.slice(i), 'base64').equals(all)) skips.push([i, bad]);
+    }
+  }
+  check('base64 skips other characters anywhere', skips, []);
+
+  section('fill with a pattern');
+  const fills = [];
+  for (let n = 0; n < 40; n++) {
+    for (let k = 1; k < 8; k++) {
+      const expected = Array.from({ length: n }, (_, i) => i < 2 || i >= n - 1 ? 0 : 97 + (i - 2) % k);
+      const filled = Buffer.alloc(n);
+      if (n >= 3) filled.fill('abcdefgh'.slice(0, k), 2, n - 1);
+      else expected.fill(0);
+      if (!filled.equals(Buffer.from(expected))) fills.push([n, k]);
+    }
+  }
+  check('every length', fills, []);
+
   section('Misc');
   check('toJSON', Buffer.from('a').toJSON(), { type: 'Buffer', data: [97] });
   check('toLocaleString', Buffer.from('a').toLocaleString(), 'a');

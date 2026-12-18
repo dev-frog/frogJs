@@ -304,7 +304,19 @@ class Buffer extends Uint8Array {
       }
       throw makeError(TypeError, 'ERR_INVALID_ARG_VALUE', `The argument 'value' is invalid. Received ${String(value)}`);
     }
-    for (let i = start; i < stop; i++) this[i] = pattern[(i - start) % pattern.length];
+    if (pattern.length === 1) {
+      super.fill(pattern[0], start, stop);
+      return this;
+    }
+    // The pattern once, then copies of what's there, twice as much each time
+    const total = stop - start;
+    let filled = Math.min(pattern.length, total);
+    super.set(filled < pattern.length ? pattern.subarray(0, filled) : pattern, start);
+    while (filled < total) {
+      const size = Math.min(filled, total - filled);
+      super.copyWithin(start + filled, start, start + size);
+      filled += size;
+    }
     return this;
   }
 
@@ -514,7 +526,7 @@ BufferData GetBufferData(Local<Object> view_object) {
     Local<ArrayBufferView> view = view_object.As<ArrayBufferView>();
     size_t length = view->ByteLength();
     if (length == 0) return BufferData{nullptr, 0};
-    return BufferData{static_cast<char*>(view->Buffer()->Data()) + view->ByteOffset(), length};
+    return BufferData{static_cast<char*>(frogjs::ViewBuffer(view)->Data()) + view->ByteOffset(), length};
 }
 
 Local<Object> NewBuffer(Isolate* isolate, Local<Context> context, const char* data, size_t length) {

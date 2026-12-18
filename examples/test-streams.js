@@ -279,6 +279,38 @@ async function testWritable() {
     check('write(null) throws', nullErr && nullErr.code === 'ERR_STREAM_NULL_VALUES');
 }
 
+// Synchronous writes with the same callback share a tick
+async function testWriteCallbacks() {
+    console.log('Write callbacks');
+    const order = [];
+    const sink = new Writable({
+        highWaterMark: 2,
+        write(chunk, encoding, callback) {
+            callback();
+        },
+    });
+    const same = () => order.push('same');
+    sink.on('drain', () => order.push('drain'));
+    sink.write('a', same);
+    sink.write('b', same);
+    sink.write('c', () => order.push('other'));
+    sink.write('d', same);
+    order.push('sync');
+    await new Promise((resolve) => sink.end(resolve));
+    check('each is called once, in order', order.join() === 'sync,same,same,other,same', order);
+
+    const args = [];
+    await new Promise((resolve) => {
+        const w = new Writable({ write(chunk, encoding, callback) { callback(new Error('no')); } });
+        w.on('error', (err) => {
+            args.push(err.message);
+            resolve();
+        });
+        w.write('a', (err) => args.push(err.message));
+    });
+    check('a synchronous error reaches the callback first', args.join() === 'no,no', args);
+}
+
 async function testDuplexTransform() {
     console.log('Duplex / Transform');
     const written = [];
@@ -456,6 +488,7 @@ async function testHttp() {
 (async () => {
     await testReadable();
     await testWritable();
+    await testWriteCallbacks();
     await testDuplexTransform();
     await testPipe();
     await testHttp();

@@ -109,7 +109,7 @@ There are two kinds:
 static const char* kCryptoSource = R"JS(
 (function (native, stream) {
 'use strict';
-class Hash extends stream.Transform { /* ... uses native.digestUpdate() ... */ }
+class Hash extends LazyTransform { /* ... uses native.digestUpdate() ... */ }
 return { createHash, Hash, /* ... */ };
 })
 )JS";

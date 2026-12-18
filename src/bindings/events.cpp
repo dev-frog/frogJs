@@ -88,6 +88,10 @@ EventEmitter.prototype.emit = function emit(type, ...args) {
 
   const list = events[type];
   if (list === undefined) return false;
+  if (list.length === 1) {
+    list[0].apply(this, args);
+    return true;
+  }
   // Copy so listeners added or removed while emitting don't affect this emit
   for (const listener of list.slice()) listener.apply(this, args);
   return true;

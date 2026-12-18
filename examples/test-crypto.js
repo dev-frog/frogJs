@@ -212,6 +212,50 @@ async function run() {
     check('randomInt non-integer', thrown(() => crypto.randomInt(1.5)),
         'TypeError ERR_INVALID_ARG_TYPE: The "max" argument must be a safe integer. Received type number (1.5)');
 
+    console.log('Hash as a stream, created on first use');
+    const abcDigest = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+    const { Transform, Readable, Writable, Duplex } = require('stream');
+    const fresh = () => crypto.createHash('sha256');
+    check('instanceof before any use', [Transform, Duplex, Readable, Writable].map((C) => fresh() instanceof C).join(), 'true,true,true,true');
+    check('stream getters', [fresh().readable, fresh().writable, fresh().destroyed, fresh().writableLength].join(), 'true,true,false,0');
+    check('options reach the stream', crypto.createHash('sha256', { highWaterMark: 7 }).readableHighWaterMark, 7);
+    for (const [kind, make, digest] of [['Hash', fresh, abcDigest],
+        ['Hmac', () => crypto.createHmac('sha256', 'k'), crypto.createHmac('sha256', 'k').update('abc').digest('hex')]]) {
+        check(`${kind}: write, end, read`, await new Promise((resolve) => {
+            const h = make();
+            h.on('readable', () => {
+                const data = h.read();
+                if (data) resolve(data.toString('hex'));
+            });
+            h.write('a');
+            h.end('bc');
+        }), digest);
+        check(`${kind}: pipe`, await new Promise((resolve) => {
+            const source = new PassThrough();
+            source.pipe(make()).on('data', (data) => resolve(data.toString('hex')));
+            source.end('abc');
+        }), digest);
+    }
+    check('update, then stream', await new Promise((resolve) => {
+        const h = fresh().update('ab');
+        h.setEncoding('hex');
+        h.on('data', resolve);
+        h.end('c');
+    }), abcDigest);
+    check('close after destroy', await new Promise((resolve) => fresh().on('close', () => resolve('closed')).destroy()), 'closed');
+
+    console.log('Data across block boundaries');
+    const long = Buffer.alloc(1000, 'frog');
+    for (const name of ['md5', 'sha1', 'sha256', 'sha512']) {
+        const whole = crypto.createHash(name).update(long).digest('hex');
+        let same = 0;
+        for (let cut = 0; cut <= 300; cut++) {
+            const h = crypto.createHash(name).update(long.subarray(0, cut)).update(long.subarray(cut, cut + 130));
+            if (h.update(long.subarray(cut + 130)).digest('hex') === whole) same++;
+        }
+        check(`${name} in any pieces`, same, 301);
+    }
+
     console.log('timingSafeEqual');
     check('equal', crypto.timingSafeEqual(Buffer.from('secret'), Buffer.from('secret')), true);
     check('different', crypto.timingSafeEqual(Buffer.from('secret'), Buffer.from('secreT')), false);

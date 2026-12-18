@@ -38,11 +38,15 @@ let tickScheduled = false;
 function runTicks() {
   try {
     while (tickHead < tickQueue.length) {
-      const fn = tickQueue[tickHead];
-      const args = tickQueue[tickHead + 1];
-      tickHead += 2;
-      if (args === null) fn();
-      else fn(...args);
+      const i = tickHead;
+      tickHead += 5;
+      const fn = tickQueue[i];
+      switch (tickQueue[i + 1]) {
+        case 0: fn(); break;
+        case 1: fn(tickQueue[i + 2]); break;
+        case 2: fn(tickQueue[i + 2], tickQueue[i + 3]); break;
+        default: fn(tickQueue[i + 2], tickQueue[i + 3], tickQueue[i + 4]);
+      }
     }
     tickQueue.length = 0;
     tickHead = 0;
@@ -54,8 +58,10 @@ function runTicks() {
   }
 }
 
-function nextTick(fn, ...args) {
-  tickQueue.push(fn, args.length === 0 ? null : args);
+// Up to three arguments, kept in the queue itself: an array for each call would
+// be a good part of the cost of a chunk
+function nextTick(fn, a, b, c) {
+  tickQueue.push(fn, arguments.length - 1, a, b, c);
   if (!tickScheduled) {
     tickScheduled = true;
     Promise.resolve().then(runTicks);
@@ -398,7 +404,7 @@ function readableAddChunk(stream, chunk, encoding, addToFront) {
 function addChunk(stream, state, chunk, addToFront) {
   if (state.flowing && state.length === 0 && !state.sync && stream.listenerCount('data') > 0) {
     // Nothing buffered and someone is listening: hand the chunk straight over
-    state.awaitDrainWriters.clear();
+    if (state.awaitDrainWriters.size > 0) state.awaitDrainWriters.clear();
     state.dataEmitted = true;
     stream.emit('data', chunk);
   } else {
@@ -495,7 +501,7 @@ Readable.prototype.read = function read(n) {
     n = 0;
   } else {
     state.length -= n;
-    state.awaitDrainWriters.clear();
+    if (state.awaitDrainWriters.size > 0) state.awaitDrainWriters.clear();
   }
 
   if (state.length === 0) {
@@ -516,7 +522,8 @@ function fromList(n, state) {
   const buffer = state.buffer;
   if (state.objectMode) return buffer.shift();
   if (n >= state.length) {
-    const all = buffer.length === 1 ? buffer[0] : joinChunks(buffer);
+    if (buffer.length === 1) return buffer.pop();
+    const all = joinChunks(buffer);
     state.buffer = [];
     return all;
   }
@@ -1029,6 +1036,7 @@ function WritableState(options, stream, isDuplex) {
   this.onwrite = onwrite.bind(undefined, stream);
   this.writecb = null;
   this.writelen = 0;
+  this.afterWriteInfo = null; // the tick that will call back for synchronous writes
   this.buffered = [];         // writes waiting for the current one: { chunk, encoding, callback }
   this.allNoop = true;
   this.pendingcb = 0;         // outstanding callbacks, including 'finish'
@@ -1148,13 +1156,20 @@ function onwrite(stream, er) {
 
   if (er) {
     if (!state.errored) state.errored = er;
-    if (sync) nextTick(onwriteError, stream, state, er, cb);
+    if (sync) nextTick(() => onwriteError(stream, state, er, cb));
     else onwriteError(stream, state, er, cb);
   } else {
     if (state.buffered.length > 0) clearBuffer(stream, state);
     // Callbacks never run synchronously inside write()
-    if (sync) nextTick(afterWrite, stream, state, cb);
-    else afterWrite(stream, state, cb);
+    if (!sync) {
+      afterWrite(stream, state, 1, cb);
+    } else if (state.afterWriteInfo !== null && state.afterWriteInfo.cb === cb) {
+      // Writes with the same callback (usually none) share a tick, as in Node.js
+      state.afterWriteInfo.count++;
+    } else {
+      state.afterWriteInfo = { count: 1, cb };
+      nextTick(afterWriteTick, stream, state, state.afterWriteInfo);
+    }
   }
 }
 
@@ -1165,14 +1180,21 @@ function onwriteError(stream, state, er, cb) {
   errorOrDestroy(stream, er);
 }
 
-function afterWrite(stream, state, cb) {
+function afterWriteTick(stream, state, info) {
+  if (state.afterWriteInfo === info) state.afterWriteInfo = null;
+  afterWrite(stream, state, info.count, info.cb);
+}
+
+function afterWrite(stream, state, count, cb) {
   const needDrain = !state.ending && !stream.destroyed && state.length === 0 && state.needDrain;
   if (needDrain) {
     state.needDrain = false;
     stream.emit('drain');
   }
-  state.pendingcb--;
-  cb();
+  while (count-- > 0) {
+    state.pendingcb--;
+    cb();
+  }
   if (state.destroyed) errorBuffer(state);
   finishMaybe(stream, state);
 }

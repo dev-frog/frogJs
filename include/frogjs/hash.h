@@ -17,6 +17,8 @@ public:
     virtual std::string Final() = 0;
     // A copy with the same state (for crypto's hash.copy() and PBKDF2)
     virtual std::unique_ptr<Digest> Clone() const = 0;
+    // Take over the state of another digest of the same kind (a Clone() of this one)
+    virtual void Assign(const Digest& other) = 0;
     virtual size_t BlockSize() const = 0;
     virtual size_t DigestSize() const = 0;
 

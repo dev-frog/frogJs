@@ -73,7 +73,7 @@
 
 ### ✅ Completed (v1.1.0)
 - ES modules, web globals, `assert`, `readline`, `url`, `querystring`, `string_decoder`, `tty`, REPL top-level `await` and `.editor`: see [Version 1.1.0](#version-110---run-real-npm-code) and the [changelog](CHANGELOG.md)
-- Not done: the benchmark goal (see Performance under 1.1.0)
+- All 23 benchmarks within 2x of Node.js (see [performance](docs/performance.md))
 
 ---
 
@@ -479,7 +479,7 @@ Measured on macOS on Apple Silicon, 2026-11-09:
 |-----------|--------|--------|
 | All planned v0.x features complete | ✅ Met | |
 | 90%+ test coverage | ✅ Met | 91.5% of lines: JavaScript 91.3%, C++ 91.8% (`make coverage COVERAGE_MIN=90`, in CI). Worker threads' JavaScript isn't recorded, so it counts as uncovered |
-| Performance within 2x of Node.js for equivalent operations | ⚠️ Mostly | 19 of 23 benchmarks in the last run. `stream-pipe` and `sha256-small` are about 2.9x and `buffer-hex-base64` about 2.2x; `timers` and `sha256-large` sit right at 2x. See [performance](docs/performance.md) |
+| Performance within 2x of Node.js for equivalent operations | ✅ Met in 1.1.0 | All 23 benchmarks, the slowest at 1.5x. 1.0.0 had 19 of 23: see [performance](docs/performance.md) |
 | No known memory leaks | ✅ Met, with a gap | `make leakcheck`: 0 leaks with V8 13.5. It can't run against Homebrew's current V8 (15.8), where only `test-memory.js` (no growth) applies. On macOS only |
 | API stability for 6+ months | ❌ Not met | It can't be met yet: 1.0.0 itself changes APIs, so the clock starts with this release |
 | Production-ready error handling | ✅ Met | Uncaught errors and rejections, exit codes, `Error` objects with `code`, hostile input handled |
@@ -552,11 +552,11 @@ Every 1.x release is additive: no API that 1.0 has changes or goes away. See the
 - [x] `.editor` mode
 
 #### Performance
-Bring the benchmarks still over 2x of Node.js under it (see [performance](docs/performance.md)):
-- [ ] `stream-pipe` (2.9x): stream overhead
-- [ ] `sha256-small` (2.9x): `crypto.createHash` setup cost
-- [ ] `buffer-hex-base64` (2.2x): SIMD hex and base64
-- [ ] `timers` and `sha256-large` (at 2x): headroom
+Bring the benchmarks still over 2x of Node.js under it (before → after; see [performance](docs/performance.md)):
+- [x] `stream-pipe` (2.8x → 1.3x): stream overhead
+- [x] `sha256-small` (3.6x → 1.1x): `crypto.createHash` setup cost
+- [x] `buffer-hex-base64` (2.2x → 0.6x): SIMD hex and base64 (arm64)
+- [x] `timers` (2.2x → 1.5x) and `sha256-large` (2.1x → 1.2x): headroom
 
 **1.1.0 Success Criteria:**
 - A set of popular ESM-only and dual packages (picked when 1.1 work starts and listed in the tests) load and pass their basic usage
